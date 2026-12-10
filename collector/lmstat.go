@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,6 +136,71 @@ func contains(slice []string, item string) bool {
 	_, ok := set[item]
 
 	return ok
+}
+
+// splitFeatureList splits a comma separated list of features, trimming
+// whitespace and dropping empty and duplicate entries.
+func splitFeatureList(list string) []string {
+	var features []string
+
+	for feature := range strings.SplitSeq(list, ",") {
+		feature = strings.TrimSpace(feature)
+		if feature != "" && !slices.Contains(features, feature) {
+			features = append(features, feature)
+		}
+	}
+
+	return features
+}
+
+// lmutilRunner executes lmutil with the given arguments and returns its output.
+type lmutilRunner func(args ...string) ([]byte, error)
+
+// queryLmstat returns the lmstat output for a license source. Without
+// features it runs `lmstat -a`. Otherwise it runs `lmstat -f` once per feature
+// (lmstat honours a single -f per call), which is much cheaper on servers
+// with many features, and merges the outputs into the shape of `lmstat -a`:
+// the server and vendor status header of the first call, followed by the
+// usage section of every feature.
+func queryLmstat(run lmutilRunner, source string, features []string) ([]byte, error) {
+	if len(features) == 0 {
+		return run("lmstat", "-c", source, "-a")
+	}
+
+	var merged bytes.Buffer
+
+	for i, feature := range features {
+		out, err := run("lmstat", "-c", source, "-f", feature)
+		if err != nil {
+			return nil, err
+		}
+
+		if i > 0 {
+			out = featureUsageSection(out)
+		}
+
+		merged.Write(out)
+
+		if len(out) > 0 && out[len(out)-1] != '\n' {
+			merged.WriteByte('\n')
+		}
+	}
+
+	return merged.Bytes(), nil
+}
+
+// featureUsageSection returns the part of an `lmstat -f` output starting at
+// its "Users of" line, or nil if the feature is not served.
+func featureUsageSection(out []byte) []byte {
+	if bytes.HasPrefix(out, []byte("Users of ")) {
+		return out
+	}
+
+	if idx := bytes.Index(out, []byte("\nUsers of ")); idx >= 0 {
+		return out[idx+1:]
+	}
+
+	return nil
 }
 
 // execute lmutil utility.
@@ -529,26 +595,35 @@ func (c *lmstatCollector) getLmstatLicensesInfo(ch chan<- prometheus.Metric) err
 }
 
 func (c *lmstatCollector) collect(licenses *config.License, ch chan<- prometheus.Metric) error {
-	var (
-		outBytes []byte
-		err      error
-	)
+	var source string
 
-	// Call lmstat with -a (display everything)
 	switch {
 	case licenses.LicenseFile != "":
-		outBytes, err = lmutilOutput(c.logger, "lmstat", "-c", licenses.LicenseFile, "-a")
-		if err != nil {
-			return err
-		}
+		source = licenses.LicenseFile
 	case licenses.LicenseServer != "":
-		outBytes, err = lmutilOutput(c.logger, "lmstat", "-c", licenses.LicenseServer, "-a")
-		if err != nil {
-			return err
-		}
+		source = licenses.LicenseServer
 	default:
 		return fmt.Errorf("couldn't find `license_file` or `license_server` for %v",
 			licenses.Name)
+	}
+
+	featuresToExclude := splitFeatureList(licenses.FeaturesToExclude)
+	featuresToInclude := splitFeatureList(licenses.FeaturesToInclude)
+
+	if len(featuresToExclude) > 0 && len(featuresToInclude) > 0 {
+		return fmt.Errorf("%v: can not define `features_to_include` and "+
+			"`features_to_exclude` at the same time", licenses.Name)
+	}
+
+	// With `features_to_include`, query only those features with `lmstat -f`;
+	// otherwise display everything with `lmstat -a`.
+	run := func(args ...string) ([]byte, error) {
+		return lmutilOutput(c.logger, args...)
+	}
+
+	outBytes, err := queryLmstat(run, source, featuresToInclude)
+	if err != nil {
+		return err
 	}
 
 	outStr, err := splitOutput(outBytes)
@@ -581,26 +656,11 @@ func (c *lmstatCollector) collect(licenses *config.License, ch chan<- prometheus
 		}
 	}
 	// features
-	var (
-		featuresToExclude = []string{}
-		featuresToInclude = []string{}
-	)
-
-	switch {
-	case licenses.FeaturesToExclude != "" && licenses.FeaturesToInclude != "":
-		return fmt.Errorf("%v: can not define `features_to_include` and "+
-			"`features_to_exclude` at the same time", licenses.Name)
-	case licenses.FeaturesToExclude != "":
-		featuresToExclude = strings.Split(licenses.FeaturesToExclude, ",")
-	case licenses.FeaturesToInclude != "":
-		featuresToInclude = strings.Split(licenses.FeaturesToInclude, ",")
-	}
-
 	features, licUsersByFeature, reservGroupByFeature, reservHostByFeature := parseLmstatLicenseInfoFeature(outStr, c.logger)
 	for name, info := range features {
 		if contains(featuresToExclude, name) {
 			continue
-		} else if licenses.FeaturesToInclude != "" &&
+		} else if len(featuresToInclude) > 0 &&
 			!contains(featuresToInclude, name) {
 			continue
 		}
