@@ -1,3 +1,11 @@
+## Unreleased
+
+ * [ENHANCEMENT] Query only the features listed in `features_to_include` with
+   `lmstat -f` instead of `lmstat -a`, to speed up scrapes on license servers
+   with many features. #204
+ * [BUGFIX] Ignore surrounding whitespace and empty entries in
+   `features_to_include` and `features_to_exclude`.
+
 ## v0.0.14 / 2026-11-15
 
  * [ENHANCEMENT] Add a `type` label (`floating` or `node-locked`) to the
