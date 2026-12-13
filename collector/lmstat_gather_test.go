@@ -163,6 +163,47 @@ func TestGatherDuplicateUserLabels(t *testing.T) {
 	}
 }
 
+func TestGatherQueuedWithPID(t *testing.T) {
+	const feature = "demo"
+
+	status := strings.Join([]string{
+		"Users of demo:  (Total of 2 licenses issued;  Total of 2 licenses in use)",
+		"  floating license",
+		"    user1 host-01 _1001 2029.01 (v2029.01) (SERVER1/1717 50001), start " + testCheckoutStart + ", PID: 1001 ",
+		"    user2 host-02 _1002 2029.01 (v2029.01) (SERVER1/1717 50002), start " + testCheckoutStart + ", PID: 1002 ",
+		"    user1 host-03 _1003 2029.01 (v2029.01) (SERVER1/1717 50003) queued for 1 license, PID: 1003 ",
+		"    user1 host-03 _1004 2029.01 (v2029.01) (SERVER1/1717 50004) queued for 2 licenses, PID: 1004 ",
+	}, "\n")
+
+	logger := promslog.New(&promslog.Config{})
+	since := strconv.FormatInt(convertLmstatTimeToUnixTime(testCheckoutStart, logger).Unix(), 10)
+	wantUsage := map[string]float64{"app=" + testLicenseName + ",name=" + feature + ",type=floating": 5}
+
+	for _, test := range []struct {
+		name            string
+		monitorVersions bool
+		versionLabel    string
+	}{
+		{name: "versions disabled"},
+		{name: "versions enabled", monitorVersions: true, versionLabel: ",version=(v2029.01)"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			metrics := gatherLmstatMetrics(t, status, test.monitorVersions)
+			if got := metrics["flexlm_feature_used"]; !maps.Equal(got, wantUsage) {
+				t.Errorf("feature usage: got %v, want %v", got, wantUsage)
+			}
+
+			wantUsers := map[string]float64{
+				userSeriesLabels(feature, since, testUser1) + test.versionLabel: 4,
+				userSeriesLabels(feature, since, testUser2) + test.versionLabel: 1,
+			}
+			if got := metrics[featureUsersName]; !maps.Equal(got, wantUsers) {
+				t.Errorf("%s series: got %v, want %v", featureUsersName, got, wantUsers)
+			}
+		})
+	}
+}
+
 func TestGatherUnattributedCheckout(t *testing.T) {
 	status := strings.Join([]string{
 		"Users of demo:  (Total of 8 licenses issued;  Total of 5 licenses in use)",

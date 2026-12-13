@@ -2,6 +2,15 @@ package collector
 
 import "regexp"
 
+const (
+	lmutilCheckoutUserHost        = `^\s+(?P<user>[\w[:print:]]+) [\w\-\.]+ `
+	lmutilCheckoutWithBareVersion = lmutilCheckoutUserHost + `[[:print:]]+ [0-9.]+ `
+	lmutilCheckoutVersionServer   = `(?P<ver>\(v[\w\.]+\)) \([\w\-\.]+\/\d+ \d+\)`
+	lmutilCheckoutStart           = `\, start (?P<since>\w+ \d+\/\d+ \d+\:\d+)(\,\s(?P<licenses>\d+)\s\w+|)` +
+		`(\s+\(linger\:\s\d+\s\/\s\d+\))?`
+	lmutilCheckoutPID = `(\,\s+PID\:\s+\d+\s?)?$`
+)
+
 var (
 	// Regexp to parse lmutil output.
 	lmutilVersionRegex = regexp.MustCompile(
@@ -17,18 +26,15 @@ var (
 		`^Users of (?P<name>.*):\s+\(Total of (?P<issued>\d+) \w+ issued\;\s+` +
 			`Total of (?P<used>\d+) \w+ in use\)$`)
 	lmutilLicenseFeatureUsageUserRegex = regexp.MustCompile(
-		`^\s+(?P<user>[\w[:print:]]+) [\w\-\.]+ [[:print:]]+ (?P<ver>\(v[\w\.]+\)) \([\w\-\.]+\/\d+ ` +
-			`\d+\)\, start (?P<since>\w+ \d+\/\d+ \d+\:\d+)(\,\s(?P<licenses>\d+)\s\w+|)` +
-			`(\s+\(linger\:\s\d+\s\/\s\d+\))?` +
-			`(\,\s+PID\:\s+\d+\s?)?$`)
+		lmutilCheckoutUserHost + `(?P<display>[[:print:]]+) ` +
+			lmutilCheckoutVersionServer + lmutilCheckoutStart + lmutilCheckoutPID)
+	lmutilLicenseFeatureUsageUserWithBareVersionRegex = regexp.MustCompile(
+		lmutilCheckoutWithBareVersion + lmutilCheckoutVersionServer + lmutilCheckoutStart + lmutilCheckoutPID)
 	lmutilLicenseFeatureUsageUser2Regex = regexp.MustCompile(
-		`^\s+(?P<user>[\w[:print:]]+) [\w\-\.]+ (?P<ver>\(v[\w\.]+\)) \([\w\-\.]+\/\d+ ` +
-			`\d+\)\, start (?P<since>\w+ \d+\/\d+ \d+\:\d+)(\,\s(?P<licenses>\d+)\s\w+|)` +
-			`(\s+\(linger\:\s\d+\s\/\s\d+\))?` +
-			`(\,\s+PID\:\s+\d+\s?)?$`)
+		lmutilCheckoutUserHost + lmutilCheckoutVersionServer + lmutilCheckoutStart + lmutilCheckoutPID)
 	lmutilLicenseFeatureUsageUserQueuedRegex = regexp.MustCompile(
-		`^\s+(?P<user>[\w[:print:]]+) [\w\-\.]+ [[:print:]]+ [0-9.]+ (?P<ver>\(v[\w\.]+\)) \([\w\-\.]+\/\d+ ` +
-			`\d+\)\s+queued for (?P<licenses>\d+) license[s]?$`)
+		lmutilCheckoutWithBareVersion + lmutilCheckoutVersionServer +
+			`\s+queued for (?P<licenses>\d+) license[s]?` + lmutilCheckoutPID)
 	lmutilLicenseFeatureGroupReservRegex = regexp.MustCompile(
 		`^(\s+|)(?P<reservation>\d+)\s+\w+\s+for\s+(HOST_GROUP|GROUP)\s+` +
 			`(?P<group>\w+).*$`)

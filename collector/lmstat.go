@@ -330,6 +330,16 @@ func parseLmstatLicenseInfoFeature(outStr [][]string, logger *slog.Logger) (feat
 			}
 		case lmutilLicenseFeatureUsageUserRegex.MatchString(lineJoined):
 			matches := reSubMatchMap(lmutilLicenseFeatureUsageUserRegex, lineJoined)
+
+			// A repeated version can occupy the display capture and push the
+			// hostname into the user capture. Parse it as a separate field.
+			if matches["ver"] == "(v"+matches["display"]+")" {
+				withBareVersion := reSubMatchMap(lmutilLicenseFeatureUsageUserWithBareVersionRegex, lineJoined)
+				if strings.TrimSpace(withBareVersion["user"]) != "" {
+					matches = withBareVersion
+				}
+			}
+
 			username := matches["user"]
 
 			if strings.TrimSpace(username) == "" {
