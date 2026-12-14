@@ -56,7 +56,11 @@ Notes:
  be readable from the exporter instance, **or** with `license_server` in a
  `port@host` combination format.
  2. You can exclude some features from exporting with `features_to_exclude`,
- **or** export some defined and exclude the rest with `feature_to_include`.
+ **or** export some defined and exclude the rest with `features_to_include`.
+ 3. When `features_to_include` is set, the exporter runs `lmstat -f <feature>`
+ once per listed feature instead of a single `lmstat -a`. On license servers
+ with many features this is much faster, as only the listed features are
+ queried. Without `features_to_include`, `lmstat -a` is used as before.
 
 ## Running
 

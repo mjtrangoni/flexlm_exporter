@@ -1,0 +1,14 @@
+lmutil - Copyright (c) 1989-2020 Flexera. All Rights Reserved.
+Flexible License Manager status on Thu 12/10/2026 11:46
+
+License server status: 27000@host1
+    License file(s) on host1: /usr/local/flexlm/licenses/license.dat:
+
+     host1: license server UP (MASTER) v11.19.0
+
+Vendor daemon status (on host1):
+
+     VENDOR1: UP v11.19.0
+Feature usage info:
+
+
