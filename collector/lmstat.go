@@ -329,64 +329,73 @@ func parseLmstatLicenseInfoFeature(outStr [][]string, logger *slog.Logger) (feat
 				features[featureName].licenseType = currentLicenseType
 			}
 		case lmutilLicenseFeatureUsageUserRegex.MatchString(lineJoined):
+			matches := reSubMatchMap(lmutilLicenseFeatureUsageUserRegex, lineJoined)
+
+			// A repeated version can occupy the display capture and push the
+			// hostname into the user capture. Parse it as a separate field.
+			if matches["ver"] == "(v"+matches["display"]+")" {
+				withBareVersion := reSubMatchMap(lmutilLicenseFeatureUsageUserWithBareVersionRegex, lineJoined)
+				if strings.TrimSpace(withBareVersion["user"]) != "" {
+					matches = withBareVersion
+				}
+			}
+
+			username := matches["user"]
+
+			if strings.TrimSpace(username) == "" {
+				logger.Debug("trying lmstat checkout format without a display", "line", lineJoined)
+
+				fallback := reSubMatchMap(lmutilLicenseFeatureUsageUser2Regex, lineJoined)
+				username = fallback["user"]
+
+				// The first match still gives us the seat count if the fallback misses.
+				if strings.TrimSpace(username) != "" {
+					matches = fallback
+				}
+			}
+
+			licUsed := 1.0
+
+			if count := matches["licenses"]; count != "" {
+				seats, err := strconv.Atoi(count)
+				if err != nil {
+					logger.Error("err", "could not convert", count, "to integer:", err)
+				}
+
+				licUsed = float64(seats)
+			}
+
+			if info := features[featureName]; info != nil {
+				info.usedByType[currentLicenseType] += licUsed
+			}
+
+			if strings.TrimSpace(username) == "" {
+				continue
+			}
+
 			if licUsersByFeature[featureName] == nil {
 				licUsersByFeature[featureName] = map[string][]*featureUserUsed{}
 			}
 
-			matches := reSubMatchMap(lmutilLicenseFeatureUsageUserRegex, lineJoined)
-			username := matches["user"]
+			version := matches["ver"]
+			userUsage := licUsersByFeature[featureName][username]
 
-			if strings.TrimSpace(username) == "" {
-				logger.Debug("username couldn't be found for '", lineJoined,
-					"', using lmutilLicenseFeatureUsageUser2Regex.")
+			var checkout *featureUserUsed
 
-				matches = reSubMatchMap(lmutilLicenseFeatureUsageUser2Regex, lineJoined)
-				username = matches["user"]
-			}
-
-			if matches["ver"] != "" {
-				var found = -1
-
-				for i := range licUsersByFeature[featureName][username] {
-					if licUsersByFeature[featureName][username][i].version == matches["ver"] {
-						found = i
-					}
-				}
-
-				if found < 0 {
-					unixSince := convertLmstatTimeToUnixTime(matches["since"], logger).Unix()
-					sinceString := strconv.FormatInt(unixSince, 10)
-					licUsersByFeature[featureName][username] = append(licUsersByFeature[featureName][username],
-						&featureUserUsed{num: 0, version: matches["ver"], since: sinceString})
+			for _, usage := range userUsage {
+				if usage.version == version {
+					checkout = usage
+					break
 				}
 			}
 
-			if matches["licenses"] != "" {
-				licUsed, err := strconv.Atoi(matches["licenses"])
-				if err != nil {
-					logger.Error("err", "could not convert", matches["licenses"], "to integer:", err)
-				}
-
-				for i := range licUsersByFeature[featureName][username] {
-					if licUsersByFeature[featureName][username][i].version == matches["ver"] {
-						licUsersByFeature[featureName][username][i].num += float64(licUsed)
-					}
-				}
-
-				if features[featureName] != nil {
-					features[featureName].usedByType[currentLicenseType] += float64(licUsed)
-				}
-			} else {
-				for i := range licUsersByFeature[featureName][username] {
-					if licUsersByFeature[featureName][username][i].version == matches["ver"] {
-						licUsersByFeature[featureName][username][i].num += 1.0
-					}
-				}
-
-				if features[featureName] != nil {
-					features[featureName].usedByType[currentLicenseType] += 1.0
-				}
+			if checkout == nil {
+				unixSince := convertLmstatTimeToUnixTime(matches["since"], logger).Unix()
+				checkout = &featureUserUsed{version: version, since: strconv.FormatInt(unixSince, 10)}
+				licUsersByFeature[featureName][username] = append(userUsage, checkout)
 			}
+
+			checkout.num += licUsed
 		case lmutilLicenseFeatureUsageUserQueuedRegex.MatchString(lineJoined):
 			// Queued license lines look like regular user lines but end with
 			// "queued for N license" instead of a "start" timestamp. We only
@@ -639,10 +648,19 @@ func (c *lmstatCollector) collect(licenses *config.License, ch chan<- prometheus
 				}
 			} else {
 				for username, licused := range licUsersByFeature[name] {
+					// licused holds one entry per client version. This metric
+					// carries no version label, so entries that share a start
+					// time would otherwise have identical labels. Sum those
+					// entries to emit a single series per start time.
+					numBySince := make(map[string]float64, len(licused))
 					for i := range licused {
+						numBySince[licused[i].since] += licused[i].num
+					}
+
+					for since, num := range numBySince {
 						ch <- prometheus.MustNewConstMetric(
 							c.lmstatFeatureUsedUsers, prometheus.GaugeValue,
-							licused[i].num, licenses.Name, name, username, licused[i].since)
+							num, licenses.Name, name, username, since)
 					}
 				}
 			}
@@ -672,6 +690,12 @@ func (c *lmstatCollector) collect(licenses *config.License, ch chan<- prometheus
 func reSubMatchMap(r *regexp.Regexp, str string) map[string]string {
 	match := r.FindStringSubmatch(str)
 	subMatchMap := make(map[string]string)
+
+	// str may not match r at all; callers fall back between regexes and
+	// would otherwise panic here on an index out of range.
+	if match == nil {
+		return subMatchMap
+	}
 
 	for i, name := range r.SubexpNames() {
 		if i != 0 {
